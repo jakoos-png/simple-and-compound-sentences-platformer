@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Sentence Quest</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; background: #000; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Press+Start+2P', cursive; }
+        canvas { border: 4px solid #fff; image-rendering: pixelated; max-width: 95vw; max-height: 95vh; background: #87CEEB; }
+        #ui-layer { position: absolute; width: 800px; height: 600px; pointer-events: none; z-index: 10; }
+        
+        /* Menu Styling */
+        #main-menu {
+            position: absolute; inset: 0; background: rgba(0, 0, 0, 0.8);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; text-align: center; pointer-events: auto; z-index: 20;
+        }
+        h1 { font-size: 24px; line-height: 1.5; color: #FFD700; margin-bottom: 40px; text-shadow: 4px 4px #b8860b; }
+
+        .in-game-ui { 
+            position: absolute; top: 10px; left: 50%; transform: translateX(-50%); 
+            background: rgba(0,0,0,0.85); border: 4px solid #FFD700; color: white; 
+            padding: 20px; width: 92%; height: 60px; display: flex; align-items: center; justify-content: space-between;
+            visibility: hidden;
+        }
+        .bar-bg { width: 120px; height: 14px; background: #333; border: 2px solid #fff; }
+        #hp-bar { width: 100%; height: 100%; background: #ff4444; }
+        .quiz-box { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); border: 4px solid #fff; padding: 25px; text-align: center; pointer-events: auto; background: #3498db; color: white; display: none; width: 60%; }
+        
+        button { 
+            font-family: 'Press+Start+2P'; cursor: pointer; padding: 20px; 
+            background: #1a1a1a; color: white; border: 4px solid #fff; font-size: 16px;
+        }
+        button:hover { background: #FFD700; color: #000; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="main-menu">
+            <h1>SIMPLE AND COMPOUND<br>SENTENCES PLATFORMER</h1>
+            <button onclick="startGame()">START GAME</button>
+        </div>
+
+        <div id="game-ui" class="in-game-ui">
+            <div>HP <div class="bar-bg"><div id="hp-bar"></div></div></div>
+            <div id="sentence-display" style="color: #FFD700; font-size: 14px;">COLLECT WORDS</div>
+            <div style="font-size: 10px;">LVL: <span id="lvl-num">1</span></div>
+        </div>
+
+        <div id="quiz-ui" class="quiz-box">
+            <p>Simple or Compound?</p>
+            <button onclick="checkAnswer('simple')">SIMPLE</button>
+            <button onclick="checkAnswer('compound')">COMPOUND</button>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+<script>
+/** AUDIO & SETUP **/
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx;
+function initAudio() { if (audioCtx) return; audioCtx = new AudioCtx(); }
+function playSound(freq, type, decay, vol = 0.1) {
+    if (!audioCtx) return;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    g.gain.setValueAtTime(vol, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + decay);
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + decay);
+}
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+window.oncontextmenu = (e) => e.preventDefault();
+
+let frame = 0, gameState = 'MENU', currentType = "simple", levelsDone = 0;
+let wordsInLevel = [], enemies = [];
+const camera = { x: 0 };
+
+const player = {
+    x: 150, y: 400, w: 32, h: 54, dx: 0, dy: 0,
+    hp: 100, grounded: false, facingRight: true,
+    atkTimer: 0, shdTimer: 0, atkCD: 0, shdCD: 0
+};
+
+const platforms = [
+    { x: 0, y: 550, w: 4000, h: 50 },
+    { x: 450, y: 400, w: 300, h: 30 },
+    { x: 950, y: 280, w: 400, h: 30 },
+    { x: 1500, y: 420, w: 350, h: 30 },
+    { x: 2100, y: 320, w: 400, h: 30 },
+    { x: 2800, y: 450, w: 300, h: 30 },
+    { x: 3600, y: 480, w: 300, h: 70 }
+];
+
+const simpleSents = ["The sun is hot.", "The dog barked."];
+const compoundSents = ["I like milk, and I like juice."];
+
+function startGame() {
+    initAudio();
+    gameState = 'PLAY';
+    document.getElementById('main-menu').style.display = 'none';
+    document.getElementById('game-ui').style.visibility = 'visible';
+    setupLevel();
+}
+
+function setupLevel() {
+    const isComp = Math.random() > 0.5;
+    const pool = isComp ? compoundSents : simpleSents;
+    const sent = pool[Math.floor(Math.random()*pool.length)];
+    currentType = isComp ? 'compound' : 'simple';
+    wordsInLevel = sent.split(" ").map((w, i) => ({ 
+        text: w, x: 600 + (i * 550), y: 320, w: 120, h: 35, collected: false 
+    }));
+    enemies = platforms.slice(1, -1).map(p => ({ 
+        x: p.x + p.w/2, y: p.y - 40, w: 45, h: 30, dx: 2, dy: 0, alive: true, grounded: false
+    }));
+    player.x = 150; player.hp = 100;
+}
+
+window.onmousedown = (e) => {
+    if(gameState !== 'PLAY') return;
+    if(e.button === 0 && player.atkCD <= 0) { player.atkTimer = 15; player.atkCD = 40; playSound(300, 'sawtooth', 0.2); }
+    if(e.button === 2 && player.shdCD <= 0) { player.shdTimer = 45; player.shdCD = 100; playSound(600, 'sine', 0.3); }
+};
+const keys = {};
+window.onkeydown = e => keys[e.code] = true;
+window.onkeyup = e => keys[e.code] = false;
+
+function physics(obj) {
+    obj.dy += 0.8; obj.x += obj.dx; obj.y += obj.dy;
+    obj.grounded = false;
+    if (obj.x < 0) obj.x = 0;
+    if (obj.x + obj.w > 4000) obj.x = 4000 - obj.w;
+    platforms.forEach(p => {
+        if (obj.x < p.x + p.w && obj.x + obj.w > p.x && obj.y < p.y + p.h && obj.y + obj.h > p.y) {
+            if (obj.dy > 0 && obj.y + obj.h - obj.dy <= p.y + 10) { obj.y = p.y - obj.h; obj.dy = 0; obj.grounded = true; }
+            else if (obj.dy < 0 && obj.y - obj.dy >= p.y + p.h - 10) { obj.y = p.y + p.h; obj.dy = 1; }
+        }
+    });
+}
+
+/** ANIMATED BACKGROUND ELEMENTS **/
+function drawBackground() {
+    // Sun
+    ctx.fillStyle = "#FFD700";
+    ctx.beginPath();
+    ctx.arc(camera.x + 650, 100 + Math.sin(frame * 0.02) * 10, 40, 0, Math.PI * 2);
+    ctx.fill();
+    // Sun Glow
+    ctx.fillStyle = "rgba(255, 215, 0, 0.2)";
+    ctx.beginPath();
+    ctx.arc(camera.x + 650, 100 + Math.sin(frame * 0.02) * 10, 60, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Clouds
+    ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+    for (let i = 0; i < 6; i++) {
+        let cx = ((i * 600 + frame * 0.5) % 4500) - (camera.x % 4500);
+        ctx.fillRect(cx, 120 + Math.sin(frame * 0.01 + i) * 20, 140, 40);
+    }
+}
+
+function update() {
+    frame++;
+    if(gameState !== 'PLAY') return;
+
+    player.dx = keys['KeyD'] ? 6 : keys['KeyA'] ? -6 : 0;
+    if(player.dx !== 0) player.facingRight = player.dx > 0;
+    if((keys['Space'] || keys['KeyW']) && player.grounded) { player.dy = -17; player.grounded = false; }
+    physics(player);
+
+    if(player.atkCD > 0) player.atkCD--; if(player.shdCD > 0) player.shdCD--;
+    if(player.atkTimer > 0) player.atkTimer--; if(player.shdTimer > 0) player.shdTimer--;
+
+    wordsInLevel.forEach(w => {
+        if(!w.collected && player.x < w.x + w.w && player.x + player.w > w.x && player.y < w.y + w.h && player.y + player.h > w.y) {
+            w.collected = true; playSound(1000, 'sine', 0.1);
+            document.getElementById('sentence-display').innerText = wordsInLevel.map(v=>v.collected?v.text:"???").join(" ");
+        }
+    });
+
+    enemies.forEach(e => {
+        if(!e.alive) return;
+        e.x += e.dx; if(e.x < player.x) e.dx = 2; else e.dx = -2;
+        if(player.y < e.y - 50 && e.grounded && Math.random() < 0.05) { e.dy = -15; e.grounded = false; }
+        physics(e);
+        if(Math.abs((player.x+16)-(e.x+22)) < 35 && Math.abs(player.y - e.y) < 40) {
+            if(player.atkTimer > 0) { e.alive = false; playSound(80, 'sawtooth', 0.2); }
+            else if(player.shdTimer <= 0) { player.hp -= 0.5; if(player.hp <= 0) setupLevel(); }
+        }
+    });
+
+    camera.x = Math.max(0, Math.min(player.x - 350, 3200));
+    if(keys['KeyE'] && player.x > 3650 && wordsInLevel.every(w=>w.collected)) {
+        gameState = 'QUIZ'; document.getElementById('quiz-ui').style.display = 'block';
+    }
+    document.getElementById('hp-bar').style.width = player.hp + "%";
+}
+
+function draw() {
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.fillStyle = "#87CEEB"; ctx.fillRect(0,0,800,600);
+    ctx.translate(-camera.x, 0);
+    drawBackground();
+
+    ctx.fillStyle = "#C2B280";
+    platforms.forEach(p => { ctx.fillRect(p.x, p.y, p.w, p.h); ctx.strokeStyle="#fff"; ctx.strokeRect(p.x,p.y,p.w,p.h); });
+    
+    wordsInLevel.forEach(w => {
+        if(!w.collected) {
+            ctx.fillStyle = "#fff"; ctx.fillRect(w.x, w.y, w.w, w.h);
+            ctx.fillStyle = "#000"; ctx.font = "10px 'Press Start 2P'"; ctx.fillText(w.text, w.x+5, w.y+22);
+        }
+    });
+
+    ctx.fillStyle = "#777"; ctx.fillRect(3750, 410, 15, 70); 
+    enemies.forEach(e => { if(e.alive) {
+        ctx.fillStyle = "#800000"; let r = e.dx > 0; ctx.fillRect(e.x + 10, e.y + 15, 25, 15);
+        ctx.fillRect(r ? e.x + 35 : e.x, e.y + 18, 10, 6); ctx.fillRect(r ? e.x + 5 : e.x + 30, e.y + 5, 5, 12);
+    }});
+
+    // Draw Player
+    const walk = player.dx !== 0 && player.grounded ? Math.sin(frame * 0.2) * 8 : 0;
+    ctx.fillStyle = "#4B2C20"; ctx.fillRect(player.x + 8, player.y, 16, 8); // Hair
+    ctx.fillStyle = "#FFDBAC"; ctx.fillRect(player.x + 8, player.y + 8, 16, 12); // Face
+    ctx.fillStyle = "#000"; ctx.fillRect(player.facingRight ? player.x+18 : player.x+10, player.y+12, 3, 3);
+    ctx.fillStyle = "#3498db"; ctx.fillRect(player.x+6, player.y+20, 20, 18); // Shirt
+    ctx.fillStyle = "#2c3e50"; 
+    ctx.fillRect(player.x+6, player.y+38, 8, 16+(walk>0?-4:4)); ctx.fillRect(player.x+18, player.y+38, 8, 16+(walk>0?4:-4));
+    ctx.fillStyle = "#FFDBAC"; ctx.fillRect(player.facingRight ? player.x+24 : player.x-4, player.y+22, 10, 6);
+
+    if(player.atkTimer > 0) { ctx.fillStyle = "#bdc3c7"; ctx.fillRect(player.facingRight ? player.x+30 : player.x-22, player.y+18, 24, 6); }
+    if(player.shdTimer > 0) {
+        ctx.fillStyle = "#fff"; ctx.fillRect(player.facingRight ? player.x+28 : player.x-24, player.y+8, 26, 36);
+        ctx.fillStyle = "#5D4037"; ctx.fillRect(player.facingRight ? player.x+30 : player.x-22, player.y+10, 22, 32);
+    }
+
+    requestAnimationFrame(() => { update(); draw(); });
+}
+
+function checkAnswer(c) {
+    if(c === currentType) { 
+        levelsDone++; document.getElementById('lvl-num').innerText = levelsDone + 1;
+        setupLevel(); document.getElementById('quiz-ui').style.display='none'; gameState='PLAY'; 
+    } else alert("Try again!");
+}
+
+draw();
+</script>
+</body>
+</html>
